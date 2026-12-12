@@ -1,0 +1,53 @@
+name: Publish prepared project
+on:
+  push:
+    branches: [main]
+    paths: [project-history.xz.b64]
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Import source history
+        shell: bash
+        run: |
+          set -euo pipefail
+          base64 -d project-history.xz.b64 > "$RUNNER_TEMP/project.xz"
+          xz -t "$RUNNER_TEMP/project.xz"
+          imported="$RUNNER_TEMP/imported"
+          git init "$imported"
+          xz -dc "$RUNNER_TEMP/project.xz" | git -C "$imported" fast-import --quiet
+          git fetch "$imported" refs/heads/main:refs/remotes/imported/main
+          for branch in composition-api quality; do
+            if git -C "$imported" show-ref --verify --quiet "refs/heads/$branch"; then
+              git fetch "$imported" "refs/heads/$branch:refs/remotes/imported/$branch"
+            fi
+          done
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b publish refs/remotes/imported/main
+          git merge -s ours --allow-unrelated-histories -m "Merge repository initialization" origin/main
+          sed -i '/^[[:space:]]*cache: npm/d' .github/workflows/ci.yml
+          git add .github/workflows/ci.yml
+          git commit -m "ci: allow dependency installation without lockfile"
+          git push origin HEAD:refs/heads/main
+          for branch in composition-api quality; do
+            if git show-ref --verify --quiet "refs/remotes/imported/$branch"; then
+              git push origin "refs/remotes/imported/$branch:refs/heads/$branch"
+            fi
+          done
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install
+      - run: npm test
+      - name: Additional quality checks
+        if: github.event.repository.name == 'trpo-14'
+        run: |
+          npm run lint
+          npm run benchmark
+      - run: npm run build
